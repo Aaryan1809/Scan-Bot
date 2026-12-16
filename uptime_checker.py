@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
 """
-Daily uptime checker.
+Daily uptime + port checker.
 
-Reads sites from sites.txt, checks each one, writes a report to reports/,
-and optionally posts the report to Telegram, Discord and/or Slack.
+For every site in sites.txt:
+  1. Makes an HTTP request and records status / response time / errors.
+  2. Scans a list of common TCP ports on the site's host.
+
+Writes a report to reports/ and optionally posts it to Telegram, Discord
+and/or Slack.
 
 Environment variables (all optional - set only the ones you use):
   TELEGRAM_BOT_TOKEN   Telegram bot token from @BotFather
@@ -12,19 +16,22 @@ Environment variables (all optional - set only the ones you use):
   SLACK_WEBHOOK_URL    Slack incoming webhook URL
 
 Optional settings:
-  CHECK_TIMEOUT        Per-site timeout in seconds (default: 15)
+  CHECK_TIMEOUT        Per-site HTTP timeout in seconds (default: 15)
+  PORT_TIMEOUT         Per-port TCP timeout in seconds (default: 1.5)
   FAIL_ON_DOWN         "true" to exit non-zero if any site is down
 """
 
 from __future__ import annotations
 
 import os
+import socket
 import sys
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import requests
 
@@ -35,12 +42,20 @@ if hasattr(sys.stdout, "reconfigure"):
 
 ROOT = Path(__file__).resolve().parent
 SITES_FILE = ROOT / "sites.txt"
+PORTS_FILE = ROOT / "ports.txt"
 REPORT_DIR = ROOT / "reports"
 
 USER_AGENT = "Mozilla/5.0 (compatible; UptimeChecker/1.0)"
 TIMEOUT = float(os.getenv("CHECK_TIMEOUT", "15"))
+PORT_TIMEOUT = float(os.getenv("PORT_TIMEOUT", "1.5"))
 MAX_WORKERS = 8
 SLOW_MS = 3000  # mark a site "slow" above this response time
+
+# Used when ports.txt is missing or empty.
+DEFAULT_PORTS = [
+    22, 25, 53, 80, 110, 143, 443, 465, 587, 993, 995,
+    1433, 3306, 3389, 5432, 6379, 8080, 8443,
+]
 
 
 @dataclass
@@ -56,6 +71,7 @@ class Result:
     status: int | None
     elapsed_ms: int | None
     error: str | None = None
+    open_ports: list[int] | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -81,8 +97,26 @@ def load_sites(path: Path) -> list[Site]:
     return sites
 
 
+def load_ports(path: Path) -> list[int]:
+    """Read ports.txt: one port per line, commas/spaces allowed, # comments."""
+    ports: set[int] = set()
+    if path.exists():
+        for raw in path.read_text(encoding="utf-8").splitlines():
+            line = raw.split("#", 1)[0].strip()
+            if not line:
+                continue
+            for token in line.replace(",", " ").split():
+                try:
+                    port = int(token)
+                except ValueError:
+                    continue
+                if 1 <= port <= 65535:
+                    ports.add(port)
+    return sorted(ports) or list(DEFAULT_PORTS)
+
+
 # ---------------------------------------------------------------------------
-# Checking
+# HTTP check
 # ---------------------------------------------------------------------------
 
 def _short(exc: Exception, limit: int = 160) -> str:
@@ -119,10 +153,33 @@ def check_site(site: Site) -> Result:
 
 
 # ---------------------------------------------------------------------------
+# Port scan
+# ---------------------------------------------------------------------------
+
+def port_open(host: str, port: int) -> bool:
+    """True if a TCP connection to host:port succeeds."""
+    try:
+        with socket.create_connection((host, port), timeout=PORT_TIMEOUT):
+            return True
+    except OSError:
+        return False
+
+
+def scan_ports(host: str, ports: list[int]) -> list[int]:
+    open_ports: list[int] = []
+    with ThreadPoolExecutor(max_workers=min(32, len(ports))) as pool:
+        futures = {pool.submit(port_open, host, p): p for p in ports}
+        for future in as_completed(futures):
+            if future.result():
+                open_ports.append(futures[future])
+    return sorted(open_ports)
+
+
+# ---------------------------------------------------------------------------
 # Report
 # ---------------------------------------------------------------------------
 
-def build_report(results: list[Result]) -> str:
+def build_report(results: list[Result], ports_checked: int) -> str:
     now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     down = [r for r in results if not r.ok]
     up = len(results) - len(down)
@@ -142,6 +199,13 @@ def build_report(results: list[Result]) -> str:
             lines.append(f"\u26a0\ufe0f {r.site.label} \u2014 {r.status} \u00b7 {r.elapsed_ms} ms (slow)")
         else:
             lines.append(f"\u2705 {r.site.label} \u2014 {r.status} \u00b7 {r.elapsed_ms} ms")
+
+        if r.open_ports is not None:
+            if r.open_ports:
+                shown = ", ".join(str(p) for p in r.open_ports)
+                lines.append(f"   \u2514 ports: {shown}  ({len(r.open_ports)}/{ports_checked} open)")
+            else:
+                lines.append(f"   \u2514 ports: none of {ports_checked} open")
 
     return "\n".join(lines)
 
@@ -240,19 +304,31 @@ def main() -> int:
         print(f"No sites configured in {SITES_FILE}", file=sys.stderr)
         return 2
 
+    ports = load_ports(PORTS_FILE)
+
     print(f"Checking {len(sites)} site(s)...")
     started = time.perf_counter()
-    workers = min(MAX_WORKERS, len(sites))
-    with ThreadPoolExecutor(max_workers=workers) as pool:
+    with ThreadPoolExecutor(max_workers=min(MAX_WORKERS, len(sites))) as pool:
         results = list(pool.map(check_site, sites))
+
+    print(f"Scanning {len(ports)} port(s) per host...")
+    scan_started = time.perf_counter()
+    for r in results:
+        if r.error and "DNS lookup failed" in r.error:
+            continue  # hostname does not resolve, so there is nothing to scan
+        host = urlsplit(r.site.url).hostname
+        if host:
+            r.open_ports = scan_ports(host, ports)
+    scan_duration = time.perf_counter() - scan_started
     duration = time.perf_counter() - started
 
-    report = build_report(results)
+    report = build_report(results, len(ports))
     path = write_report(report)
 
     print()
     print(report)
-    print(f"\n({duration:.1f}s total, report saved to {path})")
+    print(f"\n({duration:.1f}s total, port scan took {scan_duration:.1f}s, "
+          f"report saved to {path})")
 
     delivered: list[str] = []
     if send_telegram(report):

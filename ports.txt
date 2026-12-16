@@ -1,0 +1,22 @@
+# TCP ports to check on every site's host.
+# One port per line (commas or spaces also work). Lines starting with #
+# are ignored. If this file is missing or empty, a built-in list is used.
+
+22      # SSH
+25      # SMTP
+53      # DNS
+80      # HTTP
+110     # POP3
+143     # IMAP
+443     # HTTPS
+465     # SMTPS
+587     # SMTP submission
+993     # IMAPS
+995     # POP3S
+1433    # Microsoft SQL Server
+3306    # MySQL / MariaDB
+3389    # Remote Desktop
+5432    # PostgreSQL
+6379    # Redis
+8080    # HTTP alternate
+8443    # HTTPS alternate
