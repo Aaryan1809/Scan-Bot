@@ -21,7 +21,7 @@ Example report:
 ```
 🩺 Uptime report — 2026-12-16 13:00 UTC
 
-✅ 2 up   🆘 1 down   (3 checked)
+✅ 2 up   ❌ 1 down   (3 checked)
 
 ✅ Google — 200 · 1298 ms
    └ ports: 80, 443  (2/18 open)
