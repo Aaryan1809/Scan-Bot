@@ -1,0 +1,7 @@
+# One site per line.
+# Optional label:   My Site | https://example.com
+# Lines starting with # are ignored.
+
+Google | https://www.google.com
+GitHub | https://github.com
+Example | https://example.com
