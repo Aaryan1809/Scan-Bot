@@ -1,53 +1,61 @@
 # Daily Uptime + Port Bot
 
-Checks a list of websites every day (up/down, response time, open TCP ports)
-and posts a short report to Telegram, Discord and/or Slack. Runs for free on
+Checks **1,500 websites** every day (up/down, response time, open TCP ports)
+and posts a summary to Telegram, Discord and/or Slack. Runs for free on
 GitHub Actions - no server needed, and it works even when your PC is off.
 
 ## What it does
 
-- Reads sites from `sites.txt`
+- Reads sites from `sites.txt` (1,500 sites: governments, universities,
+  news, companies, finance from around the world, plus the Majestic Million
+  top-site ranking)
 - Requests each page (follows redirects, 15 s timeout by default)
 - Records HTTP status, response time, and the error type (timeout, DNS,
   SSL, refused...)
 - Scans a list of common TCP ports (from `ports.txt`) on each site's host
-- Writes a dated report to `reports/` (also uploaded as a workflow artifact)
-- Posts the same report to every chat webhook you configure
+- Writes a **full** report to `reports/` (uploaded as a workflow artifact)
+- Posts a **compact** summary to chat for big lists - problems only (down +
+  slow sites); the full detail always goes to the report file
 - Exits cleanly even if some sites are down (set `FAIL_ON_DOWN=true` to fail
   the run instead)
 
-Example report:
+Example compact chat report (large lists):
 
 ```
 🩺 Uptime report — 2026-12-16 13:00 UTC
 
-✅ 2 up   ❌ 1 down   (3 checked)
+✅ 1320 up   ❌ 180 down   (1500 checked · 18 ports scanned)
 
-✅ Google — 200 · 1298 ms
-   └ ports: 80, 443  (2/18 open)
+DOWN (180):
+❌ https://example.com — DNS lookup failed
+❌ https://somebank.com — HTTP 503 · 2411 ms
+...
+
+SLOW (> 3s):
+⚠️ https://usa.gov — 200 · 5244 ms (slow)
+...
+
+(full per-site detail + open ports saved in reports/)
+```
+
+Example detailed report (small lists, <= 40 sites):
+
+```
 ✅ GitHub — 200 · 776 ms
    └ ports: 22, 80, 443  (3/18 open)
-❌ Example — DNS lookup failed
 ```
 
 ## Quick start
 
 1. Create a new GitHub repository and push these files (or upload them via
    the web UI).
-2. Edit `sites.txt` with your sites, one per line:
-
-   ```
-   My Site | https://example.com
-   https://another-site.com
-   ```
-
-3. Edit `ports.txt` if you want different ports checked (defaults: common
-   web/mail/database ports - see the file).
-4. Add your chat secrets (see below) under the repo's
+2. Edit `sites.txt` if you want a different list, and `ports.txt` for
+   different ports.
+3. Add your chat secrets (see below) under the repo's
    **Settings -> Secrets and variables -> Actions**.
-5. Open the **Actions** tab, select "Daily uptime check", and click
+4. Open the **Actions** tab, select "Daily uptime check", and click
    **Run workflow** to test it immediately.
-6. Done. It now runs every day at 13:00 UTC (8:00 AM EST / 9:00 AM EDT).
+5. Done. It now runs every day at 13:00 UTC (8:00 AM EST / 9:00 AM EDT).
 
 ## Adding the secrets (exact steps)
 
@@ -100,33 +108,27 @@ has secrets set. Unset ones are skipped.
    activate -> **Add New Webhook to Workspace**, pick a channel, copy the URL.
 2. Add secret `SLACK_WEBHOOK_URL`.
 
-## Changing the schedule
-
-Edit the cron line in `.github/workflows/uptime.yml`:
-
-```yaml
-- cron: "0 13 * * *"   # minute hour day-of-month month day-of-week (UTC)
-```
-
-Examples:
-
-- `0 13 * * *` - daily at 13:00 UTC
-- `30 7 * * 1-5` - weekdays at 07:30 UTC
-- `0 */6 * * *` - every 6 hours
-
-Note: GitHub's scheduler can be delayed by several minutes (rarely more) at
-busy times; it is not a hard real-time guarantee.
-
 ## Running locally
 
 ```powershell
 cd "C:\Users\GAMING 3\Documents\Coding_Files\Claude Code\opencode\uptime-bot"
-python -m pip install -r requirements.txt
+python -m pip install -r requirements.txt   # first time only
 python uptime_checker.py
 ```
 
-Without any env vars it just prints the report and writes `reports/`. To
-post to chat locally:
+A full 1,500-site run takes roughly **10-15 minutes** (it makes ~27,000 port
+checks). You will see the progress lines, then the compact summary, and the
+full per-site report is written to `reports\latest.txt` - open that file to
+see every site with its open ports.
+
+Faster test run with a smaller list (keeps `sites.txt` untouched):
+
+```powershell
+$env:SITES_FILE = "C:\path\to\small-list.txt"
+python uptime_checker.py
+```
+
+To post to chat locally, set the same variables first:
 
 ```powershell
 $env:TELEGRAM_BOT_TOKEN = "..."
@@ -140,25 +142,40 @@ python uptime_checker.py
 |---|---|---|
 | `CHECK_TIMEOUT` | `15` | Seconds to wait per site (HTTP) |
 | `PORT_TIMEOUT` | `1.5` | Seconds to wait per scanned port |
-| `FAIL_ON_DOWN` | unset | `true` = exit non-zero when any site is down (marks the workflow run as failed) |
+| `HTTP_WORKERS` | `32` | Pages checked in parallel |
+| `PORT_WORKERS` | `128` | Ports checked in parallel |
+| `SITES_FILE` | `sites.txt` | Alternative sites file |
+| `PORTS_FILE` | `ports.txt` | Alternative ports file |
+| `FAIL_ON_DOWN` | unset | `true` = exit non-zero when any site is down |
 | `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` | - | Telegram delivery |
 | `DISCORD_WEBHOOK_URL` | - | Discord delivery |
 | `SLACK_WEBHOOK_URL` | - | Slack delivery |
 
+## Changing the schedule
+
+Edit the cron line in `.github/workflows/uptime.yml`:
+
+```yaml
+- cron: "0 13 * * *"   # minute hour day-of-month month day-of-week (UTC)
+```
+
+Note: GitHub's scheduler can be delayed by several minutes at busy times.
+
 ## Notes / limits
 
 - A site counts as **up** if it answers with an HTTP status below 400.
-  4xx/5xx, timeouts, DNS failures and SSL errors count as **down** and show
-  the reason.
-- Port scan: a "port is open" means a TCP connection succeeded. A closed or
-  filtered port simply does not appear in the list. Scanning 18 ports per
-  host takes a couple of seconds.
+  4xx/5xx (including 403s from bot-blocking firewalls), timeouts, DNS
+  failures and SSL errors count as **down** and show the reason.
+- Port scan: "open" means a TCP connection succeeded. Closed/filtered ports
+  do not appear. Some networks/proxies accept connections on many ports and
+  can inflate results; GitHub runners behave differently from your home
+  network.
 - **Only scan hosts you own or are authorized to test.** Port scanning
   third-party servers may violate their terms of service and can make
-  firewalls/IDS flag your GitHub runner's IP.
-- Checks run in parallel (up to 8 at a time), so even a large list finishes
-  quickly.
-- Reports are kept as workflow artifacts for 30 days; raise `retention-days`
-  in the workflow if you want longer history.
+  firewalls/IDS flag your runner's IP.
+- Reports are kept as workflow artifacts for 30 days; raise
+  `retention-days` in the workflow if you want longer history.
+- Public repositories get free GitHub Actions minutes, so a daily scan costs
+  nothing.
 - This is a lightweight reachability check, not a full monitoring service -
   no alerting thresholds, retries or SLA guarantees.
