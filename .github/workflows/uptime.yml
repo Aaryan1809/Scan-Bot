@@ -4,7 +4,7 @@ on:
   schedule:
     # 13:00 UTC daily = 8:00 AM EST / 9:00 AM EDT.
     # GitHub may start scheduled runs a few minutes late.
-    - cron: "0 13 * * *"
+    - cron: "0 */6 * * *"
   workflow_dispatch: {}
 
 permissions:
